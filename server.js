@@ -125,6 +125,49 @@ function createServer() {
     }
   );
 
+  // 예상 주문 없이 확정 주문 신규 등록
+  server.tool(
+    "register_confirmed_mas_order",
+    "군납 MAS 확정 주문을 신규 등록합니다. 예상 주문이 없어도 등록할 수 있습니다. 기존 예상 또는 확정 주문이 있으면 중복 등록을 차단합니다. 사용자가 확정 신규 등록을 명확히 요청했을 때만 호출합니다.",
+    {
+      업체명: z.string().describe("거래처/업체명"),
+      부대명: z.string().describe("납품 부대명"),
+      품목: z.string().describe("사용자가 말한 품목명"),
+      물류납품일: z.string().describe("YYYY-MM-DD 형식"),
+      부대납품일: z.string().describe("YYYY-MM-DD 형식"),
+      수량: z.number().int().positive().describe("샘플을 제외한 확정 주문수량"),
+      샘플: z.number().int().min(0).optional()
+        .describe("별도로 입력할 샘플수량")
+    },
+    async (order) => {
+      try {
+        const result = await callMasApi({
+          action: "create_confirmed",
+          order
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2)
+            }
+          ]
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `확정 신규 등록 실패: ${error.message}`
+            }
+          ]
+        };
+      }
+    }
+  );
+
   server.tool(
     "mas_api_status",
     "MAS 주문 API의 연결 상태를 확인합니다.",
