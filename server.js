@@ -80,7 +80,7 @@ async function callMasApi(command) {
 function createServer() {
   const server = new McpServer({
     name: "mas-order-mcp",
-    version: "1.0.1"
+   version: "1.0.2"
   });
 
   server.tool(
@@ -319,6 +319,115 @@ function createServer() {
             {
               type: "text",
               text: `확정 주문 수정 실패: ${error.message}`
+            }
+          ]
+        };
+      }
+    }
+  );
+
+  // 기존 예상수량 수정
+  server.tool(
+    "update_expected_order",
+    "기존 MAS 예상 주문의 수량만 수정합니다. 사용자가 명확하게 예상수량 변경을 요청했을 때만 호출합니다. 확정수량, 샘플, 납품일은 변경하지 않습니다. 대상이 없거나 여러 건이면 수정하지 않습니다.",
+    {
+      업체명: z.string().describe("거래처/업체명"),
+      부대명: z.string().describe("납품 부대명"),
+      품목: z.string().describe("수정할 품목명"),
+      부대납품일: z.string().describe("YYYY-MM-DD 형식"),
+      물류납품일: z.string().optional()
+        .describe("기존 물류납품일 확인용"),
+      수량: z.number().int().positive()
+        .describe("변경할 예상수량")
+    },
+    async (order) => {
+      try {
+        // 기존 예상 주문 조회
+        const lookup = await callMasApi({
+          action: "search_expected",
+          order: {
+            업체명: order.업체명,
+            부대명: order.부대명,
+            품목: order.품목,
+            부대납품일: order.부대납품일
+          }
+        });
+
+        const candidates = lookup.result?.candidates;
+
+        if (!Array.isArray(candidates)) {
+          throw new Error("조회 결과를 확인할 수 없습니다.");
+        }
+
+        if (candidates.length === 0) {
+          throw new Error("기존 예상 주문이 없습니다.");
+        }
+
+        if (candidates.length !== 1) {
+          throw new Error("예상 주문이 여러 건입니다. 대상 확인이 필요합니다.");
+        }
+
+        const target = candidates[0];
+
+        const normalize = (s) =>
+          String(s || "").replace(/\s+/g, "").toLowerCase();
+
+        if (
+          normalize(target.품목) !== normalize(order.품목)
+        ) {
+          throw new Error(
+            "시트의 정식 품목명을 확인하세요: " + target.품목
+          );
+        }
+
+        if (
+          target.부대명 !== order.부대명 ||
+          target.부대납품일 !== order.부대납품일
+        ) {
+          throw new Error("기존 주문 정보가 일치하지 않습니다.");
+        }
+
+        if (
+          order.물류납품일 &&
+          target.물류납품일 !== order.물류납품일
+        ) {
+          throw new Error("기존 물류납품일이 일치하지 않습니다.");
+        }
+
+        if (!target.token) {
+          throw new Error("수정 대상 검증 토큰이 없습니다.");
+        }
+
+        // 조회된 정식 품목명과 검증 토큰으로 수정
+        const result = await callMasApi({
+          action: "update_expected",
+          targetToken: target.token,
+          order: {
+            업체명: order.업체명,
+            부대명: target.부대명,
+            품목: target.품목,
+            부대납품일: target.부대납품일,
+            물류납품일: target.물류납품일,
+            수량: order.수량
+          }
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2)
+            }
+          ]
+        };
+
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `예상수량 수정 실패: ${error.message}`
             }
           ]
         };
