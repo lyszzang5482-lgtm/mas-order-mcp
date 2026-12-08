@@ -77,6 +77,54 @@ async function callMasApi(command) {
   return data;
 }
 
+// Stock API: isolated configuration; never changes order API settings.
+async function callStockStatus() {
+  const endpoint = process.env.STOCK_API_URL;
+  const secret = process.env.STOCK_API_HMAC_KEY;
+  if (!endpoint || !secret) {
+    throw new Error("재고 API 환경변수가 아직 설정되지 않았습니다.");
+  }
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" || url.hostname !== "script.google.com" ||
+      !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.pathname) ||
+      url.username || url.password || url.search || url.hash || url.port) {
+    throw new Error("재고 API 웹 앱 /exec 주소를 확인하세요.");
+  }
+  const timestamp = Date.now();
+  const nonce = randomUUID();
+  const payload = JSON.stringify({ action: "ping" });
+  const signature = crypto.createHmac("sha256", secret)
+    .update(`${timestamp}\n${nonce}\n${payload}`, "utf8").digest("hex");
+  const signal = AbortSignal.timeout(20000);
+  let response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ timestamp, nonce, payload, signature }),
+    redirect: "manual", signal
+  });
+  // Apps Script ContentService returns its result via a Google-hosted redirect.
+  if ([301, 302, 303].includes(response.status)) {
+    const location = response.headers.get("location");
+    if (!location) throw new Error("재고 API 응답 주소가 없습니다.");
+    const next = new URL(location, url);
+    if (next.protocol !== "https:" || next.hostname !== "script.googleusercontent.com" ||
+        next.username || next.password || next.port) {
+      throw new Error("재고 API 외부 접근 인증을 확인하세요.");
+    }
+    response = await fetch(next, { redirect: "error", signal });
+  }
+  if (!response.ok) throw new Error("재고 API HTTP 연결 실패: " + response.status);
+  let data;
+  try { data = await response.json(); }
+  catch { throw new Error("재고 API JSON 응답 없음: 접근권한을 확인하세요."); }
+  if (data?.성공 !== true || data?.인증 !== "정상" ||
+      typeof data?.입고등록활성화 !== "boolean") {
+    throw new Error("재고 API 인증 또는 응답 검증 실패");
+  }
+  return { 성공: true, 버전: data.버전, 인증: data.인증,
+    입고등록활성화: data.입고등록활성화 };
+}
+
 function createServer() {
   const server = new McpServer({
     name: "mas-order-mcp",
@@ -431,6 +479,22 @@ function createServer() {
             }
           ]
         };
+      }
+    }
+  );
+
+  // Read-only connection check; no stock write tool in this release.
+  server.tool(
+    "stock_api_status",
+    "JIB 재고관리 API 인증 및 연결 상태만 확인합니다. 입고, 출고, 주문 등록 또는 변경을 하지 않습니다.",
+    {},
+    async () => {
+      try {
+        const result = await callStockStatus();
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: "text",
+          text: `재고 API 상태 확인 실패: ${error.message}` }] };
       }
     }
   );
